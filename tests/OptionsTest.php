@@ -46,4 +46,24 @@ class OptionsTest extends TestCase
         // We skip all questions, so we're able to write
         $this->assertTrue((new Options([], null))->shouldWriteFile($filePath, true, true));
     }
+
+    public function testConfigFormat()
+    {
+        $this->assertSame('yaml', (new Options([]))->getConfigFormat());
+        $this->assertSame('yaml', (new Options(['symfony' => ['config-format' => 'yaml']]))->getConfigFormat());
+        $this->assertSame('php', (new Options(['symfony' => ['config-format' => 'php']]))->getConfigFormat());
+    }
+
+    public function testInvalidConfigFormatFallsBackToYaml()
+    {
+        $io = $this->createMock(IOInterface::class);
+        $io->expects($this->once())
+            ->method('writeError')
+            ->with('<warning>Invalid "extra.symfony.config-format" value "xml" in composer.json, expected "yaml" or "php". Using "yaml".</warning>');
+
+        $options = new Options(['symfony' => ['config-format' => 'xml']], $io);
+
+        $this->assertSame('yaml', $options->getConfigFormat());
+        $this->assertSame('yaml', $options->getConfigFormat());
+    }
 }

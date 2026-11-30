@@ -11,6 +11,7 @@
 
 namespace Symfony\Flex\Configurator;
 
+use Symfony\Flex\Config\YamlToPhpConverter;
 use Symfony\Flex\Lock;
 use Symfony\Flex\Recipe;
 use Symfony\Flex\Update\RecipeUpdate;
@@ -23,6 +24,12 @@ class ContainerConfigurator extends AbstractConfigurator
     public function configure(Recipe $recipe, $parameters, Lock $lock, array $options = [])
     {
         $this->write('Setting parameters');
+        if ($this->usesPhpServicesFile()) {
+            $this->writeManualChange('Could not set parameters in "%s" automatically, add them to its "parameters" key:', $parameters);
+
+            return;
+        }
+
         $contents = $this->configureParameters($parameters);
 
         if (null !== $contents) {
@@ -33,6 +40,12 @@ class ContainerConfigurator extends AbstractConfigurator
     public function unconfigure(Recipe $recipe, $parameters, Lock $lock)
     {
         $this->write('Unsetting parameters');
+        if ($this->usesPhpServicesFile()) {
+            $this->writeManualChange('Could not unset parameters in "%s" automatically, remove them from its "parameters" key:', $parameters);
+
+            return;
+        }
+
         $target = $this->options->get('root-dir').'/'.$this->getServicesPath();
         $lines = $this->removeParametersFromLines(file($target), $parameters);
         file_put_contents($target, implode('', $lines));
@@ -40,6 +53,14 @@ class ContainerConfigurator extends AbstractConfigurator
 
     public function update(RecipeUpdate $recipeUpdate, array $originalConfig, array $newConfig): void
     {
+        if ($this->usesPhpServicesFile()) {
+            if ($originalConfig !== $newConfig) {
+                $this->writeManualChange('Could not update parameters in "%s" automatically, its "parameters" key should contain:', $newConfig);
+            }
+
+            return;
+        }
+
         $recipeUpdate->setOriginalFile(
             $this->getServicesPath(),
             $this->configureParameters($originalConfig, true)
@@ -157,8 +178,28 @@ class ContainerConfigurator extends AbstractConfigurator
         return $line;
     }
 
-    private function getServicesPath(): string
+    private function getServicesPath(string $extension = 'yaml'): string
     {
-        return $this->options->expandTargetDir('%CONFIG_DIR%/services.yaml');
+        return $this->options->expandTargetDir('%CONFIG_DIR%/services.'.$extension);
+    }
+
+    /**
+     * Parameters are only managed in services.yaml: PHP files cannot be patched reliably.
+     */
+    private function usesPhpServicesFile(): bool
+    {
+        $rootDir = $this->options->get('root-dir');
+
+        return !is_file($rootDir.'/'.$this->getServicesPath()) && is_file($rootDir.'/'.$this->getServicesPath('php'));
+    }
+
+    private function writeManualChange(string $message, array $parameters): void
+    {
+        $lines = [\sprintf('    <warning>'.$message.'</warning>', $this->getServicesPath('php'))];
+        foreach ($parameters as $name => $value) {
+            $lines[] = \sprintf('        %s => %s,', YamlToPhpConverter::export((string) $name), YamlToPhpConverter::export($value));
+        }
+
+        $this->io->writeError($lines);
     }
 }

@@ -13,7 +13,11 @@ namespace Symfony\Flex\Tests\Configurator;
 
 use Composer\Composer;
 use Composer\IO\IOInterface;
+use Composer\Package\Package;
+use Composer\Repository\InstalledRepositoryInterface;
+use Composer\Repository\RepositoryManager;
 use PHPUnit\Framework\TestCase;
+use Symfony\Component\Filesystem\Filesystem;
 use Symfony\Flex\Configurator\CopyFromRecipeConfigurator;
 use Symfony\Flex\Lock;
 use Symfony\Flex\Options;
@@ -320,6 +324,66 @@ class CopyFromRecipeConfiguratorTest extends TestCase
         $this->assertSame(['config/packages/test.yaml' => "dir: 'config/after'"], $recipeUpdate->getNewFiles());
     }
 
+    public function testConfigureConvertsYamlToPhp()
+    {
+        $recipe = $this->createStub(Recipe::class);
+        $recipe->method('getName')->willReturn('test-recipe');
+        $recipe->method('getFiles')->willReturn([
+            'config/packages/test.yaml' => ['contents' => "test:\n    dir: '%CONFIG_DIR%/foo'\n", 'executable' => false],
+            'config/doctrine/Foo.orm.yaml' => ['contents' => "App\\Entity\\Foo: ~\n", 'executable' => false],
+        ]);
+        $lock = new Lock(FLEX_TEST_DIR.'/test.lock');
+
+        try {
+            $this->createConfigurator($this->createStub(IOInterface::class), true)->configure($recipe, ['config/' => '%CONFIG_DIR%/'], $lock);
+
+            $this->assertFileDoesNotExist(FLEX_TEST_DIR.'/config/packages/test.yaml');
+            $this->assertSame(<<<'PHP'
+                <?php
+
+                namespace Symfony\Component\DependencyInjection\Loader\Configurator;
+
+                return App::config([
+                    'test' => [
+                        'dir' => 'config/foo',
+                    ],
+                ]);
+
+                PHP,
+                file_get_contents(FLEX_TEST_DIR.'/config/packages/test.php')
+            );
+            $this->assertFileExists(FLEX_TEST_DIR.'/config/doctrine/Foo.orm.yaml');
+            $this->assertSame(['config/packages/test.php', 'config/doctrine/Foo.orm.yaml'], $lock->get('test-recipe')['files']);
+        } finally {
+            (new Filesystem())->remove(FLEX_TEST_DIR.'/config');
+        }
+    }
+
+    public function testUpdateConvertsYamlToPhp()
+    {
+        $originalRecipe = $this->createStub(Recipe::class);
+        $originalRecipe->method('getName')->willReturn('test-package');
+        $originalRecipe->method('getFiles')
+            ->willReturn(['config/packages/test.yaml' => ['contents' => "test:\n    value: before\n", 'executable' => false]]);
+
+        $newRecipe = $this->createStub(Recipe::class);
+        $newRecipe->method('getFiles')
+            ->willReturn(['config/packages/test.yaml' => ['contents' => "test:\n    value: after\n", 'executable' => false]]);
+
+        $lock = $this->createMock(Lock::class);
+        $lock->expects($this->once())
+            ->method('add')
+            ->with('test-package', ['files' => ['config/packages/test.php']]);
+
+        $recipeUpdate = new RecipeUpdate($originalRecipe, $newRecipe, $lock, FLEX_TEST_DIR);
+        $this->createConfigurator($this->createStub(IOInterface::class), true)->update($recipeUpdate, [], []);
+
+        $this->assertSame(['config/packages/test.php'], array_keys($recipeUpdate->getOriginalFiles()));
+        $this->assertStringContainsString("'value' => 'before',", $recipeUpdate->getOriginalFiles()['config/packages/test.php']);
+        $this->assertSame(['config/packages/test.php'], array_keys($recipeUpdate->getNewFiles()));
+        $this->assertStringContainsString("'value' => 'after',", $recipeUpdate->getNewFiles()['config/packages/test.php']);
+    }
+
     protected function setUp(): void
     {
         $this->sourceDirectory = FLEX_TEST_DIR.'/source';
@@ -346,13 +410,24 @@ class CopyFromRecipeConfiguratorTest extends TestCase
         $this->cleanUpTargetFiles();
     }
 
-    private function createConfigurator(IOInterface $io): CopyFromRecipeConfigurator
+    private function createConfigurator(IOInterface $io, bool $phpConfig = false): CopyFromRecipeConfigurator
     {
         $lock = new Lock(FLEX_TEST_DIR.'/test.lock');
         $lock->set('test-recipe', ['files' => [$this->targetFileRelativePath]]);
-        $options = new Options(['root-dir' => FLEX_TEST_DIR, 'config-dir' => 'config'], $io, $lock);
+        $options = ['root-dir' => FLEX_TEST_DIR, 'config-dir' => 'config'];
+        $composer = $this->createStub(Composer::class);
 
-        return new CopyFromRecipeConfigurator($this->createStub(Composer::class), $io, $options);
+        if ($phpConfig) {
+            $options['symfony'] = ['config-format' => 'php'];
+
+            $repository = $this->createStub(InstalledRepositoryInterface::class);
+            $repository->method('findPackage')->willReturnCallback(static fn (string $name) => new Package($name, '8.0.0.0', '8.0.0'));
+            $repositoryManager = $this->createStub(RepositoryManager::class);
+            $repositoryManager->method('getLocalRepository')->willReturn($repository);
+            $composer->method('getRepositoryManager')->willReturn($repositoryManager);
+        }
+
+        return new CopyFromRecipeConfigurator($composer, $io, new Options($options, $io, $lock));
     }
 
     private function cleanUpTargetFiles()

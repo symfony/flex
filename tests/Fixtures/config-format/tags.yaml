@@ -1,0 +1,21 @@
+# Synthetic file covering the YAML tags supported by the converter
+parameters:
+    max: !php/const PHP_INT_MAX
+    level: !php/const Monolog\Level::Debug
+    suit: !php/enum App\Suit::Hearts
+    suit_value: !php/enum App\Suit::Hearts->value
+    suits: !php/enum App\Suit
+    multiline: |
+        first line
+        second line with $dollar and "quotes"
+
+services:
+    App\Handler\Chain:
+        arguments:
+            - !tagged_iterator app.handler
+            - !tagged_locator { tag: app.handler, index_by: key, exclude: [App\Handler\Other], exclude_self: false }
+            - !iterator ['@app.first', '@?app.second']
+            - !service_locator { first: '@app.first', lazy: '@>app.lazy' }
+            - !service_closure '@!app.uninitialized'
+            - !abstract 'defined in a compiler pass'
+            - '@app.plain'
