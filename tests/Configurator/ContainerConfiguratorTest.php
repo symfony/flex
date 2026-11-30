@@ -441,4 +441,44 @@ class ContainerConfiguratorTest extends TestCase
             $recipeUpdate->getNewFiles()
         );
     }
+
+    public function testPhpServicesFileIsNotModified()
+    {
+        $configDir = FLEX_TEST_DIR.'/php-services/config';
+        @mkdir($configDir, 0777, true);
+        @unlink($configDir.'/services.yaml');
+        file_put_contents($configDir.'/services.php', $contents = "<?php\n\nreturn App::config([]);\n");
+
+        $messages = [];
+        $io = $this->createStub(IOInterface::class);
+        $io->method('writeError')->willReturnCallback(static function ($lines) use (&$messages) { $messages[] = $lines; });
+
+        $configurator = new ContainerConfigurator(
+            $this->createStub(Composer::class),
+            $io,
+            new Options(['config-dir' => 'config', 'root-dir' => FLEX_TEST_DIR.'/php-services'])
+        );
+        $configurator->configure($this->createStub(Recipe::class), ['locale' => 'en', 'list' => ['a', 'b']], $this->createStub(Lock::class));
+        $configurator->unconfigure($this->createStub(Recipe::class), ['locale' => 'en'], $this->createStub(Lock::class));
+
+        $recipeUpdate = new RecipeUpdate($this->createStub(Recipe::class), $this->createStub(Recipe::class), $this->createStub(Lock::class), FLEX_TEST_DIR.'/php-services');
+        $configurator->update($recipeUpdate, ['locale' => 'en'], ['locale' => 'fr']);
+
+        $this->assertSame($contents, file_get_contents($configDir.'/services.php'));
+        $this->assertFileDoesNotExist($configDir.'/services.yaml');
+        $this->assertSame([], $recipeUpdate->getNewFiles());
+        $this->assertContains([
+            '    <warning>Could not set parameters in "config/services.php" automatically, add them to its "parameters" key:</warning>',
+            "        'locale' => 'en',",
+            "        'list' => ['a', 'b'],",
+        ], $messages);
+        $this->assertContains([
+            '    <warning>Could not unset parameters in "config/services.php" automatically, remove them from its "parameters" key:</warning>',
+            "        'locale' => 'en',",
+        ], $messages);
+        $this->assertContains([
+            '    <warning>Could not update parameters in "config/services.php" automatically, its "parameters" key should contain:</warning>',
+            "        'locale' => 'fr',",
+        ], $messages);
+    }
 }

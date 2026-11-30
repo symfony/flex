@@ -13,6 +13,7 @@ namespace Symfony\Flex;
 
 use Composer\IO\IOInterface;
 use Composer\Util\ProcessExecutor;
+use Symfony\Flex\Config\ConfigFormat;
 
 /**
  * @author Fabien Potencier <fabien@symfony.com>
@@ -23,6 +24,7 @@ class Options
     private $writtenFiles = [];
     private $io;
     private $lockData;
+    private $invalidConfigFormatReported = false;
 
     public function __construct(array $options = [], ?IOInterface $io = null, ?Lock $lock = null)
     {
@@ -34,6 +36,25 @@ class Options
     public function get(string $name)
     {
         return $this->options[$name] ?? null;
+    }
+
+    /**
+     * @return ConfigFormat::YAML|ConfigFormat::PHP
+     */
+    public function getConfigFormat(): string
+    {
+        $format = $this->options['symfony']['config-format'] ?? ConfigFormat::YAML;
+
+        if (ConfigFormat::YAML === $format || ConfigFormat::PHP === $format) {
+            return $format;
+        }
+
+        if (!$this->invalidConfigFormatReported) {
+            $this->invalidConfigFormatReported = true;
+            $this->io?->writeError(\sprintf('<warning>Invalid "extra.symfony.config-format" value "%s" in composer.json, expected "yaml" or "php". Using "yaml".</warning>', \is_string($format) ? $format : get_debug_type($format)));
+        }
+
+        return ConfigFormat::YAML;
     }
 
     public function expandTargetDir(string $target): string

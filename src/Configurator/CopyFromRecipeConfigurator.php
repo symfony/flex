@@ -11,6 +11,7 @@
 
 namespace Symfony\Flex\Configurator;
 
+use Symfony\Flex\Config\ConfigFormat;
 use Symfony\Flex\Lock;
 use Symfony\Flex\Recipe;
 use Symfony\Flex\Update\RecipeUpdate;
@@ -20,6 +21,8 @@ use Symfony\Flex\Update\RecipeUpdate;
  */
 class CopyFromRecipeConfigurator extends AbstractConfigurator
 {
+    private $configFormat;
+
     public function configure(Recipe $recipe, $config, Lock $lock, array $options = [])
     {
         $this->write('Copying files from recipe');
@@ -43,19 +46,38 @@ class CopyFromRecipeConfigurator extends AbstractConfigurator
     public function update(RecipeUpdate $recipeUpdate, array $originalConfig, array $newConfig): void
     {
         foreach ($recipeUpdate->getOriginalRecipe()->getFiles() as $filename => $data) {
-            $filename = $this->resolveTargetFolder($filename, $originalConfig);
-            $recipeUpdate->setOriginalFile($filename, $this->options->expandTargetDir($data['contents']));
+            [$filename, $contents] = $this->convertFile(
+                $this->resolveTargetFolder($filename, $originalConfig),
+                $this->options->expandTargetDir($data['contents']),
+                $recipeUpdate->getRootDir(),
+                false
+            );
+            $recipeUpdate->setOriginalFile($filename, $contents);
         }
 
         $files = [];
         foreach ($recipeUpdate->getNewRecipe()->getFiles() as $filename => $data) {
-            $filename = $this->resolveTargetFolder($filename, $newConfig);
-            $recipeUpdate->setNewFile($filename, $this->options->expandTargetDir($data['contents']));
+            [$filename, $contents] = $this->convertFile(
+                $this->resolveTargetFolder($filename, $newConfig),
+                $this->options->expandTargetDir($data['contents']),
+                $recipeUpdate->getRootDir()
+            );
+            $recipeUpdate->setNewFile($filename, $contents);
 
             $files[] = $this->getLocalFilePath($recipeUpdate->getRootDir(), $filename);
         }
 
         $recipeUpdate->getLock()->add($recipeUpdate->getPackageName(), ['files' => $files]);
+    }
+
+    /**
+     * @return array{string, string} The path and contents to write
+     */
+    private function convertFile(string $path, string $contents, string $rootDir, bool $warn = true): array
+    {
+        $this->configFormat ??= new ConfigFormat($this->composer, $this->io, $this->options);
+
+        return $this->configFormat->convertRecipeFile($path, $contents, $rootDir, $warn) ?? [$path, $contents];
     }
 
     /**
@@ -108,7 +130,14 @@ class CopyFromRecipeConfigurator extends AbstractConfigurator
     private function copyFile(string $to, string $contents, bool $executable, array $options): string
     {
         $basePath = $options['root-dir'] ?? '.';
+        $contents = $this->options->expandTargetDir($contents);
+
         $copiedFile = $this->getLocalFilePath($basePath, $to);
+        [$convertedFile, $contents] = $this->convertFile($copiedFile, $contents, $basePath);
+        if ($convertedFile !== $copiedFile) {
+            $to = substr($to, 0, -\strlen($copiedFile)).$convertedFile;
+            $copiedFile = $convertedFile;
+        }
 
         if (!$this->options->shouldWriteFile($to, $options['force'] ?? false, $options['assumeYesForPrompts'] ?? false)) {
             return $copiedFile;
@@ -118,7 +147,7 @@ class CopyFromRecipeConfigurator extends AbstractConfigurator
             mkdir(\dirname($to), 0777, true);
         }
 
-        file_put_contents($to, $this->options->expandTargetDir($contents));
+        file_put_contents($to, $contents);
         if ($executable) {
             @chmod($to, fileperms($to) | 0111);
         }
