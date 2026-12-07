@@ -968,4 +968,45 @@ class RecipePatcherTest extends TestCase
         $patch = $patcher->generatePatch(['file1.txt' => 'Original contents'], ['ignored.txt' => 'New contents', 'file1.txt' => 'Original contents']);
         $this->assertSame('', $patch->getPatch());
     }
+
+    #[DataProvider('provideFileNamesThatGitCouldMisread')]
+    public function testGeneratePatchWithFileNamesThatGitCouldMisread(array $originalFiles, array $newFiles, string $expectedDiff)
+    {
+        file_put_contents(FLEX_TEST_DIR.'/.gitignore', "/ignored.txt\n/ignoré.txt\n");
+        foreach ($originalFiles as $file => $contents) {
+            file_put_contents(FLEX_TEST_DIR.'/'.$file, $contents);
+        }
+        (new Process(['git', 'init'], FLEX_TEST_DIR))->mustRun();
+        (new Process(['git', 'config', 'user.name', 'Unit test'], FLEX_TEST_DIR))->mustRun();
+        (new Process(['git', 'config', 'user.email', ''], FLEX_TEST_DIR))->mustRun();
+        (new Process(['git', 'add', '-A'], FLEX_TEST_DIR))->mustRun();
+        (new Process(['git', 'commit', '-m', 'Committing original files'], FLEX_TEST_DIR))->mustRun();
+
+        $patcher = new RecipePatcher(FLEX_TEST_DIR, $this->createStub(IOInterface::class), $this->createStub(Lock::class));
+
+        $patch = $patcher->generatePatch($originalFiles, $newFiles);
+        $this->assertStringContainsString($expectedDiff, $patch->getPatch());
+        $this->assertStringNotContainsString('ignor', $patch->getPatch());
+    }
+
+    public static function provideFileNamesThatGitCouldMisread(): iterable
+    {
+        yield 'modified file named like an option' => [
+            ['-v' => 'Original contents'],
+            ['-v' => 'New contents'],
+            'diff --git a/-v b/-v',
+        ];
+
+        yield 'ignored file next to a file named like an option' => [
+            [],
+            ['-v' => 'New contents', 'ignored.txt' => 'New contents'],
+            'diff --git a/-v b/-v',
+        ];
+
+        yield 'ignored file with a non-ASCII name' => [
+            [],
+            ['file1.txt' => 'New contents', 'ignoré.txt' => 'New contents'],
+            'diff --git a/file1.txt b/file1.txt',
+        ];
+    }
 }

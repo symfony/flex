@@ -52,7 +52,7 @@ class RecipePatcher
                 continue;
             }
 
-            $this->execute(\sprintf('git rm --ignore-unmatch %s', ProcessExecutor::escape(':(literal)'.$deletedFile)), $this->rootDir);
+            $this->execute(\sprintf('git rm --ignore-unmatch -- %s', ProcessExecutor::escape(':(literal)'.$deletedFile)), $this->rootDir);
             // git rm leaves files that are not tracked
             $this->filesystem->remove($this->rootDir.'/'.$deletedFile);
         }
@@ -247,7 +247,7 @@ class RecipePatcher
                 continue;
             }
 
-            $hash = trim($this->execute('git hash-object '.ProcessExecutor::escape($filename), $originalFilesRoot));
+            $hash = trim($this->execute('git hash-object -- '.ProcessExecutor::escape($filename), $originalFilesRoot));
             $addedBlobs[$hash] = $this->execute('git cat-file blob '.$hash, $originalFilesRoot);
         }
 
@@ -318,10 +318,17 @@ class RecipePatcher
 
     private function getIgnoredFiles(array $fileNames): array
     {
-        $args = implode(' ', array_map([ProcessExecutor::class, 'escape'], $fileNames));
-        $output = '';
-        $this->processExecutor->execute(\sprintf('git check-ignore %s', $args), $output, $this->rootDir);
+        // -z lists the file names without quoting them, and git accepts it only with --stdin
+        $tmpFile = tempnam(sys_get_temp_dir(), '_flex_recipe_files');
+        file_put_contents($tmpFile, implode("\0", $fileNames));
 
-        return $this->processExecutor->splitLines($output);
+        try {
+            $output = '';
+            $this->processExecutor->execute('git check-ignore --stdin -z < '.ProcessExecutor::escape($tmpFile), $output, $this->rootDir);
+        } finally {
+            unlink($tmpFile);
+        }
+
+        return array_filter(explode("\0", $output), 'strlen');
     }
 }
