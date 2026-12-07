@@ -13,6 +13,7 @@ namespace Symfony\Flex\Command;
 
 use Composer\Command\BaseCommand;
 use Composer\Downloader\TransportException;
+use Composer\Factory;
 use Composer\IO\IOInterface;
 use Composer\Package\Package;
 use Composer\Package\PackageInterface;
@@ -149,6 +150,22 @@ class UpdateRecipesCommand extends BaseCommand
             return 0;
         }
 
+        $originalComposerJsonHash = $this->flex->getComposerJsonHash();
+
+        if ($newRecipe->isContrib() && !$this->flex->isContribAllowed()) {
+            $answer = $this->flex->askToExecuteContribRecipe($newRecipe);
+
+            if ('n' === $answer) {
+                return 1;
+            }
+
+            if ('p' === $answer) {
+                // the patch is applied to the index, which must match the working tree
+                $cmdOutput = '';
+                $this->getProcessExecutor()->execute('git add -- '.ProcessExecutor::escape(realpath(Factory::getComposerFile())), $cmdOutput, $this->rootDir);
+            }
+        }
+
         $io->write([
             \sprintf('  Updating recipe for <info>%s</info>...', $packageName),
             '',
@@ -156,7 +173,6 @@ class UpdateRecipesCommand extends BaseCommand
 
         $recipeUpdate = new RecipeUpdate($originalRecipe, $newRecipe, $symfonyLock, $this->rootDir);
         $this->configurator->populateUpdate($recipeUpdate);
-        $originalComposerJsonHash = $this->flex->getComposerJsonHash();
         $patcher = new RecipePatcher($this->rootDir, $io, $symfonyLock);
 
         try {
