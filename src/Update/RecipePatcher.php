@@ -80,6 +80,19 @@ class RecipePatcher
 
     public function generatePatch(array $originalFiles, array $newFiles): RecipePatch
     {
+        // the patch can only change files of the project, and not the ones in its .git directory
+        foreach ($originalFiles + $newFiles as $file => $contents) {
+            if (!$this->filesystem->isAbsolutePath($file) && !preg_match('{(?:^|[/\\\\])(?:\.\.|\.git)(?:[/\\\\]|$)}i', $file)) {
+                continue;
+            }
+
+            if (($originalFiles[$file] ?? null) !== ($newFiles[$file] ?? null)) {
+                $this->io->writeError(\sprintf('  <warning>"%s" is outside of the project directory and was not updated. You might need to adjust it manually.</warning>', $file));
+            }
+
+            unset($originalFiles[$file], $newFiles[$file]);
+        }
+
         $ignoredFiles = $this->getIgnoredFiles(array_keys($originalFiles + $newFiles));
 
         // null implies "file does not exist"
