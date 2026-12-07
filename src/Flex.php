@@ -397,58 +397,20 @@ class Flex implements PluginInterface, EventSubscriberInterface
         }
 
         $this->io->writeError(\sprintf('<info>Symfony operations: %d recipe%s (%s)</>', \count($recipes), \count($recipes) > 1 ? 's' : '', $this->downloader->getSessionId()));
-        if (false === $installContribs = getenv('SYMFONY_ALLOW_CONTRIB')) {
-            $installContribs = $this->composer->getPackage()->getExtra()['symfony']['allow-contrib'] ?? false;
-        }
-        if (!\is_bool($installContribs)) {
-            $installContribs = filter_var($installContribs, \FILTER_VALIDATE_BOOL);
-        }
+        $installContribs = $this->isContribAllowed();
         $manifest = null;
         $originalComposerJsonHash = $this->getComposerJsonHash();
         $postInstallRecipes = [];
         foreach ($recipes as $recipe) {
             if ('install' === $recipe->getJob() && !$installContribs && $recipe->isContrib()) {
-                $warning = $this->io->isInteractive() ? 'WARNING' : 'IGNORING';
-                $this->io->writeError(\sprintf('  - <warning> %s </> %s', $warning, $this->formatOrigin($recipe)));
-                $question = \sprintf('    The recipe for this package comes from the "contrib" repository, which is open to community contributions.
-    Review the recipe at %s
-
-    Do you want to execute this recipe?
-    [<comment>y</>] Yes
-    [<comment>n</>] No
-    [<comment>a</>] Yes for all packages, only for the current installation session
-    [<comment>p</>] Yes permanently, never ask again for this project
-    (defaults to <comment>n</>): ', $recipe->getURL());
-                $answer = $this->io->askAndValidate(
-                    $question,
-                    function ($value) {
-                        if (null === $value) {
-                            return 'n';
-                        }
-                        $value = strtolower($value[0]);
-                        if (!\in_array($value, ['y', 'n', 'a', 'p'])) {
-                            throw new \InvalidArgumentException('Invalid choice.');
-                        }
-
-                        return $value;
-                    },
-                    null,
-                    'n'
-                );
+                $answer = $this->askToExecuteContribRecipe($recipe);
                 if ('n' === $answer) {
                     // Keep the package in lock but without recipe info, so the recipe can be applied later
                     $this->lock->set($recipe->getName(), ['version' => $recipe->getPackage()->getPrettyVersion()]);
                     continue;
                 }
-                if ('a' === $answer) {
+                if ('a' === $answer || 'p' === $answer) {
                     $installContribs = true;
-                }
-                if ('p' === $answer) {
-                    $installContribs = true;
-                    $json = new JsonFile(Factory::getComposerFile());
-                    $manipulator = new JsonManipulator(file_get_contents($json->getPath()));
-                    $manipulator->addSubNode('extra', 'symfony.allow-contrib', true);
-                    file_put_contents($json->getPath(), $manipulator->getContents());
                 }
             }
 
@@ -501,6 +463,65 @@ class Flex implements PluginInterface, EventSubscriberInterface
         }
 
         $this->finish($rootDir, $originalComposerJsonHash);
+    }
+
+    /**
+     * @internal
+     */
+    public function isContribAllowed(): bool
+    {
+        if (false === $allowContrib = getenv('SYMFONY_ALLOW_CONTRIB')) {
+            $allowContrib = $this->composer->getPackage()->getExtra()['symfony']['allow-contrib'] ?? false;
+        }
+
+        return \is_bool($allowContrib) ? $allowContrib : filter_var($allowContrib, \FILTER_VALIDATE_BOOL);
+    }
+
+    /**
+     * Asks if a recipe from the "contrib" repository should be executed.
+     *
+     * @internal
+     *
+     * @return string "y", "n", "a" to allow all recipes of the session, or "p" to allow all recipes of the project
+     */
+    public function askToExecuteContribRecipe(Recipe $recipe): string
+    {
+        $warning = $this->io->isInteractive() ? 'WARNING' : 'IGNORING';
+        $this->io->writeError(\sprintf('  - <warning> %s </> %s', $warning, $this->formatOrigin($recipe)));
+        $question = \sprintf('    The recipe for this package comes from the "contrib" repository, which is open to community contributions.
+    Review the recipe at %s
+
+    Do you want to execute this recipe?
+    [<comment>y</>] Yes
+    [<comment>n</>] No
+    [<comment>a</>] Yes for all packages, only for the current installation session
+    [<comment>p</>] Yes permanently, never ask again for this project
+    (defaults to <comment>n</>): ', $recipe->getURL());
+        $answer = $this->io->askAndValidate(
+            $question,
+            static function ($value) {
+                if (null === $value) {
+                    return 'n';
+                }
+                $value = strtolower($value[0]);
+                if (!\in_array($value, ['y', 'n', 'a', 'p'])) {
+                    throw new \InvalidArgumentException('Invalid choice.');
+                }
+
+                return $value;
+            },
+            null,
+            'n'
+        );
+
+        if ('p' === $answer) {
+            $json = new JsonFile(Factory::getComposerFile());
+            $manipulator = new JsonManipulator(file_get_contents($json->getPath()));
+            $manipulator->addSubNode('extra', 'symfony.allow-contrib', true);
+            file_put_contents($json->getPath(), $manipulator->getContents());
+        }
+
+        return $answer;
     }
 
     public function finish(string $rootDir, ?string $originalComposerJsonHash = null): void

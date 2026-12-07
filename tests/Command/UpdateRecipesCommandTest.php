@@ -16,13 +16,16 @@ use Composer\Console\Application;
 use Composer\Downloader\TransportException;
 use Composer\EventDispatcher\EventDispatcher;
 use Composer\Factory;
+use Composer\Installer\InstallationManager;
 use Composer\IO\BufferIO;
 use Composer\Package\Package;
+use Composer\Package\RootPackage;
 use Composer\Plugin\PluginInterface;
 use Composer\Repository\InstalledArrayRepository;
 use Composer\Repository\RepositoryManager;
 use Composer\Util\HttpDownloader;
 use Composer\Util\Platform;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\Console\Tester\CommandTester;
 use Symfony\Component\Filesystem\Filesystem;
@@ -171,6 +174,108 @@ class UpdateRecipesCommandTest extends TestCase
         $this->assertStringContainsString('The CHANGELOG could not be calculated: Could not authenticate against github.com.', $io->getOutput());
         $this->assertStringContainsString('Use the --no-changelog option to skip it.', $io->getOutput());
         $this->assertSame("ref: new\n", file_get_contents(FLEX_TEST_DIR.'/config/acme.yaml'));
+    }
+
+    #[DataProvider('provideContribRecipeUpdates')]
+    public function testCommandAsksBeforeUpdatingContribRecipe(array $extra, array $userInputs, bool $expectUpdate)
+    {
+        @mkdir(FLEX_TEST_DIR.'/config', 0777, true);
+        (new Process(['git', 'init'], FLEX_TEST_DIR))->mustRun();
+        (new Process(['git', 'config', 'user.name', 'Unit test'], FLEX_TEST_DIR))->mustRun();
+        (new Process(['git', 'config', 'user.email', ''], FLEX_TEST_DIR))->mustRun();
+        file_put_contents(FLEX_TEST_DIR.'/config/acme.yaml', "ref: original\n");
+        file_put_contents(FLEX_TEST_DIR.'/composer.json', json_encode(['scripts' => ['auto-scripts' => ['acme:original' => 'symfony-cmd']]], \JSON_PRETTY_PRINT)."\n");
+        file_put_contents(FLEX_TEST_DIR.'/composer.lock', json_encode(['content-hash' => '', 'packages' => [], 'packages-dev' => []]));
+        file_put_contents(FLEX_TEST_DIR.'/symfony.lock', json_encode(['acme/foo' => ['version' => '1.0', 'recipe' => ['repo' => 'github.com/symfony/recipes-contrib', 'branch' => 'main', 'version' => '1.0', 'ref' => 'original']]]));
+        (new Process(['git', 'add', '-A'], FLEX_TEST_DIR))->mustRun();
+        (new Process(['git', 'commit', '-m', 'Committing original files'], FLEX_TEST_DIR))->mustRun();
+
+        $package = new Package('acme/foo', '1.0.0.0', '1.0.0');
+        $lock = new Lock(FLEX_TEST_DIR.'/symfony.lock');
+
+        $downloader = $this->createStub(Downloader::class);
+        $downloader->method('getRecipes')->willReturnCallback(static function (array $operations) {
+            $ref = $operations[0]->getRecipeRef() ?? 'new';
+
+            return [
+                'manifests' => ['acme/foo' => [
+                    'manifest' => ['copy-from-recipe' => ['config/' => '%CONFIG_DIR%/'], 'composer-scripts' => ["acme:$ref" => 'symfony-cmd']],
+                    'files' => ['config/acme.yaml' => ['contents' => "ref: $ref\n", 'executable' => false]],
+                    'origin' => 'acme/foo:1.0@github.com/symfony/recipes-contrib:main',
+                    'is_contrib' => true,
+                ]],
+                'locks' => ['acme/foo' => ['version' => '1.0', 'recipe' => ['repo' => 'github.com/symfony/recipes-contrib', 'branch' => 'main', 'version' => '1.0', 'ref' => $ref]]],
+            ];
+        });
+
+        $rootPackage = new RootPackage('app', '1.0.0.0', '1.0.0');
+        $rootPackage->setExtra($extra + ['symfony/flex' => ['synchronize_package_json' => false]]);
+        $repositoryManager = $this->createStub(RepositoryManager::class);
+        $repositoryManager->method('getLocalRepository')->willReturn(new InstalledArrayRepository([$package]));
+        $composer = $this->createStub(Composer::class);
+        $composer->method('getPackage')->willReturn($rootPackage);
+        $composer->method('getInstallationManager')->willReturn($this->createStub(InstallationManager::class));
+        $composer->method('getRepositoryManager')->willReturn($repositoryManager);
+        $composer->method('getEventDispatcher')->willReturn($this->createStub(EventDispatcher::class));
+
+        $io = new BufferIO();
+        if ($userInputs) {
+            $io->setUserInputs($userInputs);
+        }
+
+        $flex = \Closure::bind(static function () use ($composer, $io, $lock) {
+            $flex = new Flex();
+            $flex->composer = $composer;
+            $flex->io = $io;
+            $flex->lock = $lock;
+
+            return $flex;
+        }, null, Flex::class)();
+
+        $command = new UpdateRecipesCommand(
+            $flex,
+            $downloader,
+            $this->createStub(HttpDownloader::class),
+            new Configurator($composer, $io, new Options(['root-dir' => FLEX_TEST_DIR, 'config-dir' => 'config'])),
+            FLEX_TEST_DIR
+        );
+        $command->setIO($io);
+        $command->setComposer($composer);
+
+        $application = new Application();
+        $application->{'add'.(method_exists($application, 'addCommand') ? 'Command' : '')}($command);
+        $tester = new CommandTester($application->find('recipes:update'));
+        $tester->execute(['package' => 'acme/foo', '--no-changelog' => true]);
+
+        if ($expectUpdate) {
+            $this->assertSame(0, $tester->getStatusCode());
+            $this->assertStringContainsString('Recipe updated', $io->getOutput());
+            $this->assertSame("ref: new\n", file_get_contents(FLEX_TEST_DIR.'/config/acme.yaml'));
+        } else {
+            $this->assertSame(1, $tester->getStatusCode());
+            $this->assertStringNotContainsString('Recipe updated', $io->getOutput());
+            $this->assertSame("ref: original\n", file_get_contents(FLEX_TEST_DIR.'/config/acme.yaml'));
+        }
+
+        if (['p'] === $userInputs) {
+            $this->assertStringContainsString('"allow-contrib": true', file_get_contents(FLEX_TEST_DIR.'/composer.json'));
+            $this->assertStringContainsString('"acme:new": "symfony-cmd"', file_get_contents(FLEX_TEST_DIR.'/composer.json'));
+        }
+
+        if (isset($extra['symfony']['allow-contrib'])) {
+            $this->assertStringNotContainsString('"contrib" repository', $io->getOutput());
+        } else {
+            $this->assertStringContainsString($userInputs ? 'WARNING' : 'IGNORING', $io->getOutput());
+        }
+    }
+
+    public static function provideContribRecipeUpdates(): iterable
+    {
+        yield 'non-interactive' => [[], [], false];
+        yield 'answer no' => [[], ['n'], false];
+        yield 'answer yes' => [[], ['y'], true];
+        yield 'answer yes permanently' => [[], ['p'], true];
+        yield 'allowed in composer.json' => [['symfony' => ['allow-contrib' => true]], [], true];
     }
 
     private function prepareRecipeUpdateFixture(): void
