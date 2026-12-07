@@ -215,6 +215,37 @@ class RecipePatcherTest extends TestCase
         $this->assertSame('', $patch->getPatch());
     }
 
+    public function testGeneratePatchSkipsFilesOutsideOfTheProject()
+    {
+        @mkdir(FLEX_TEST_DIR.'/project', 0777, true);
+        file_put_contents(FLEX_TEST_DIR.'/project/file1.txt', 'Original contents');
+        file_put_contents(FLEX_TEST_DIR.'/outside.txt', 'Outside contents');
+        (new Process(['git', 'init'], FLEX_TEST_DIR.'/project'))->mustRun();
+        (new Process(['git', 'config', 'user.name', 'Unit test'], FLEX_TEST_DIR.'/project'))->mustRun();
+        (new Process(['git', 'config', 'user.email', ''], FLEX_TEST_DIR.'/project'))->mustRun();
+        (new Process(['git', 'add', '-A'], FLEX_TEST_DIR.'/project'))->mustRun();
+        (new Process(['git', 'commit', '-m', 'Committing original files'], FLEX_TEST_DIR.'/project'))->mustRun();
+
+        $io = new BufferIO();
+        $patcher = new RecipePatcher(FLEX_TEST_DIR.'/project', $io, $this->createStub(Lock::class));
+
+        // the patch is computed in a subdirectory of the temporary directory
+        $outsideFromTmpDir = self::getFilesystem()->makePathRelative(FLEX_TEST_DIR, sys_get_temp_dir().'/_flex_recipe_update').'outside.txt';
+
+        $patch = $patcher->generatePatch(
+            ['file1.txt' => 'Original contents', '../outside.txt' => 'Outside contents'],
+            ['file1.txt' => 'New contents', $outsideFromTmpDir => 'New contents', '.git/config' => "[invalid\n"]
+        );
+
+        $this->assertStringContainsString('diff --git a/file1.txt b/file1.txt', $patch->getPatch());
+        $this->assertStringNotContainsString('outside.txt', $patch->getPatch());
+        $this->assertStringNotContainsString('.git/config', $patch->getPatch());
+        $this->assertSame([], $patch->getDeletedFiles());
+        $this->assertStringEqualsFile(FLEX_TEST_DIR.'/outside.txt', 'Outside contents');
+        $this->assertStringContainsString('"'.$outsideFromTmpDir.'" is outside of the project directory and was not updated.', $io->getOutput());
+        $this->assertStringContainsString('"../outside.txt" is outside of the project directory and was not updated.', $io->getOutput());
+    }
+
     public function testDeletedFileModifiedInAppIsKept()
     {
         (new Process(['git', 'init'], FLEX_TEST_DIR))->mustRun();
