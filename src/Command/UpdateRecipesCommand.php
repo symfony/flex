@@ -258,14 +258,18 @@ class UpdateRecipesCommand extends BaseCommand
 
         if ($patch->getPatch() && !$input->getOption('no-changelog')) {
             $io->write('');
-            $io->write('  Calculating CHANGELOG...', false);
+            $decorated = $io->isDecorated();
+            // the line is cleared below on decorated output only
+            $io->write('  Calculating CHANGELOG...', !$decorated);
             try {
                 $changelog = $this->generateChangelog($originalRecipe);
             } catch (TransportException $e) {
                 // the GitHub API can be rate limited
                 $changelog = [\sprintf('  <warning>The CHANGELOG could not be calculated: %s.</warning> Use the <comment>--no-changelog</comment> option to skip it.', rtrim($e->getMessage(), '.'))];
             }
-            $io->write("\r", false); // clear current line
+            if ($decorated) {
+                $io->overwrite('', false); // clear current line ("\r" is stripped by Composer)
+            }
             if ($changelog) {
                 $io->write($changelog);
             } else {
