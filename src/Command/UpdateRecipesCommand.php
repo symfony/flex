@@ -18,6 +18,7 @@ use Composer\Package\Package;
 use Composer\Package\PackageInterface;
 use Composer\Util\ProcessExecutor;
 use Symfony\Component\Console\Exception\RuntimeException;
+use Symfony\Component\Console\Formatter\OutputFormatterStyle;
 use Symfony\Component\Console\Input\InputArgument;
 use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Input\InputOption;
@@ -356,10 +357,15 @@ class UpdateRecipesCommand extends BaseCommand
         // borrowed from symfony/console's OutputFormatterStyle
         $handlesHrefGracefully = 'JetBrains-JediTerm' !== getenv('TERMINAL_EMULATOR')
                         && (!getenv('KONSOLE_VERSION') || (int) getenv('KONSOLE_VERSION') > 201100);
+        // Composer strips raw escape sequences from messages, so the link has to be
+        // created via the <href> tag (symfony/console >= 4.3), which is rendered afterwards
+        $useHref = $handlesHrefGracefully
+            && $this->getIO()->isDecorated()
+            && method_exists(OutputFormatterStyle::class, 'setHref');
         foreach ($pullRequests as $number => $data) {
             $url = $data['url'];
-            if ($handlesHrefGracefully) {
-                $url = "\033]8;;$url\033\\$number\033]8;;\033\\";
+            if ($useHref) {
+                $url = "<href=$url>$number</>";
             }
             $lines[] = \sprintf('  * %s (PR %s)', $data['title'], $url);
         }
