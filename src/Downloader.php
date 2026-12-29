@@ -19,6 +19,7 @@ use Composer\DependencyResolver\Operation\UpdateOperation;
 use Composer\IO\IOInterface;
 use Composer\Json\JsonFile;
 use Composer\Package\BasePackage;
+use Composer\Semver\VersionParser;
 use Composer\Util\Http\Response as ComposerResponse;
 use Composer\Util\HttpDownloader;
 use Composer\Util\Loop;
@@ -154,6 +155,7 @@ class Downloader
         $urls = [];
         $chunk = '';
         $recipeRef = null;
+        $versionParser = new VersionParser();
         foreach ($operations as $operation) {
             $o = 'i';
             if ($operation instanceof UpdateOperation) {
@@ -200,6 +202,13 @@ class Downloader
                 foreach (array_reverse($recipeVersions) as $v => $endpoint) {
                     if (version_compare($version, $v, '<')) {
                         continue;
+                    }
+
+                    // A branch like dev-patch-1 can match a recipe but produce an invalid version in symfony.lock.
+                    try {
+                        $versionParser->normalize($version);
+                    } catch (\UnexpectedValueException) {
+                        $version = $package->getPrettyVersion();
                     }
 
                     $data['locks'][$package->getName()]['version'] = $version;
