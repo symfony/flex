@@ -34,6 +34,7 @@ use Composer\Repository\WritableRepositoryInterface;
 use Composer\Script\Event;
 use Composer\Script\ScriptEvents;
 use Composer\Semver\Constraint\MatchAllConstraint;
+use Composer\Util\Http\Response as ComposerResponse;
 use Composer\Util\HttpDownloader;
 use Composer\Util\Loop;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -262,6 +263,36 @@ class FlexTest extends TestCase
         }
 
         return $return;
+    }
+
+    public function testRecipeLockVersionForDevBranch()
+    {
+        $io = new BufferIO();
+        $root = $this->mockRootPackage(['symfony' => ['endpoint' => ['https://example.com/index.json']]]);
+        $composer = $this->mockComposer($this->mockLocker(), $root, Factory::createConfig($io));
+        $http = $this->createStub(HttpDownloader::class);
+        $http->method('add')->willReturnCallback(static function ($url) {
+            $body = match ($url) {
+                'https://example.com/index.json' => [
+                    'recipes' => ['acme/bundle' => ['1.0']],
+                    'branch' => 'main',
+                    '_links' => ['recipe_template' => 'https://example.com/recipe.json', 'repository' => 'acme/recipes', 'origin_template' => '{package}:{version}@acme/recipes:main'],
+                ],
+                'https://example.com/recipe.json' => ['manifests' => ['acme/bundle' => ['ref' => 'abc123', 'manifest' => []]]],
+            };
+
+            return \React\Promise\resolve(new ComposerResponse(['url' => $url], 200, [], json_encode($body)));
+        });
+        $downloader = new Downloader($composer, $io, $http);
+        $package = new Package('acme/bundle', 'dev-patch-1', 'dev-patch-1');
+
+        $recipes = $downloader->getRecipes([new InstallOperation($package)]);
+        $this->assertSame('dev-patch-1', $recipes['locks']['acme/bundle']['version']);
+        $this->assertSame('1.0', $recipes['locks']['acme/bundle']['recipe']['version']);
+
+        $package->setExtra(['branch-alias' => ['dev-patch-1' => '1.2.x-dev']]);
+        $recipes = $downloader->getRecipes([new InstallOperation($package)]);
+        $this->assertSame('1.2', $recipes['locks']['acme/bundle']['version']);
     }
 
     public function testFetchRecipesOrder()
